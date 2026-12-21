@@ -1,7 +1,7 @@
 name: pipeline-lab-students-app
 services:
   app:
-    image: ${APP_IMAGE:-localhost:18081/docker/klovak96/pipeline-lab-students:latest}
+    image: localhost:18081/docker-release-local/pipeline-lab-students:${APP_TAG:-0.1.0}
     platform: linux/amd64
     ports:
       - "127.0.0.1:18080:8000"
