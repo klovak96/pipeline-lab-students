@@ -27,6 +27,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      version: ${{ steps.version.outputs.value }}
     env:
       IMAGE: ghcr.io/${{ github.repository }}
     steps:
@@ -41,13 +43,18 @@ jobs:
             type=sha,format=long
             type=semver,pattern={{version}}
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+      - name: Set application version
+        id: version
+        env:
+          APP_VERSION: ${{ github.ref_type == 'tag' && steps.meta.outputs.version || github.sha }}
+        run: printf 'value=%s\n' "$APP_VERSION" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
       - name: Build image
         uses: docker/build-push-action@v6
         with:
           context: app
           load: true
-          build-args: APP_VERSION=${{ github.ref_type == 'tag' && steps.meta.outputs.version || github.sha }}
+          build-args: APP_VERSION=${{ steps.version.outputs.value }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
@@ -74,3 +81,39 @@ jobs:
           while IFS= read -r tag; do
             docker push "$tag"
           done <<< "$TAGS"
+
+  smoke:
+    needs: docker
+    runs-on: ubuntu-latest
+    permissions:
+      packages: read
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}:sha-${{ github.sha }}
+      EXPECTED_VERSION: ${{ needs.docker.outputs.version }}
+    steps:
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Start published image
+        id: start
+        run: |
+          docker pull "$IMAGE"
+          docker run --detach --rm --name smoke-app --publish 127.0.0.1:8000:8000 "$IMAGE"
+      - name: Check health and version
+        run: |
+          echo 'GET /health'
+          health=$(curl --fail-with-body --silent --show-error --retry 5 --retry-connrefused \
+            --retry-delay 1 --max-time 5 http://127.0.0.1:8000/health)
+          printf '%s\n' "$health"
+          jq -e '.status == "ok"' <<< "$health" > /dev/null
+
+          echo 'GET /'
+          response=$(curl --fail --silent --show-error --max-time 5 http://127.0.0.1:8000/)
+          printf '%s\n' "$response"
+          jq -e --arg version "$EXPECTED_VERSION" '.version == $version' <<< "$response" > /dev/null
+      - name: Show container logs on failure
+        if: failure() && steps.start.outcome == 'success'
+        run: docker logs smoke-app
